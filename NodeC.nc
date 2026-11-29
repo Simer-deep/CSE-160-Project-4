@@ -39,6 +39,12 @@ implementation {
    TransportStreamP.CongestionControl -> CongestionControlP.CongestionControl;
 #endif
 
+   components StreamEchoP;
+   components new TimerMilliC() as EchoTimer;
+   Node.StreamEcho -> StreamEchoP.StreamEcho;
+   StreamEchoP.Transport -> TransportControlP.Transport;
+   StreamEchoP.EchoTimer -> EchoTimer;
+
    components TransportTestP;
    components new TimerMilliC() as TransportTestTimer;
 

@@ -12,6 +12,7 @@ module Node {
     uses interface DistanceVector as DV;
     uses interface Transport;
     uses interface TransportTest;
+    uses interface StreamEcho;
 }
 
 implementation {
@@ -261,6 +262,38 @@ implementation {
     event void CommandHandler.setAppServer() {}
     event void CommandHandler.setAppClient() {}
 
+    event void CommandHandler.setStreamServer(uint8_t port) {
+        if (call StreamEcho.startServer(port) != SUCCESS)
+            dbg("Project4App", "node=%u port=%u STREAM_CMD_FAIL server\n", TOS_NODE_ID, port);
+    }
+
+    event void CommandHandler.setStreamClient(uint8_t port, uint16_t server,
+        uint8_t serverPort, uint8_t tag, bool keepOpen) {
+        if (call StreamEcho.prepareClient(port, server, serverPort, tag, keepOpen) != SUCCESS)
+            dbg("Project4App", "node=%u port=%u STREAM_CMD_FAIL client\n", TOS_NODE_ID, port);
+    }
+
+    event void CommandHandler.setStreamStart(uint8_t port) {
+        if (call StreamEcho.start(port) != SUCCESS)
+            dbg("Project4App", "node=%u port=%u STREAM_CMD_FAIL start\n", TOS_NODE_ID, port);
+    }
+
+    event void CommandHandler.setStreamPause(uint8_t port, uint16_t peer,
+        uint8_t peerPort, bool paused) {
+        if (call StreamEcho.pause(port, peer, peerPort, paused) != SUCCESS)
+            dbg("Project4App", "node=%u port=%u STREAM_CMD_FAIL pause\n", TOS_NODE_ID, port);
+    }
+
+    event void CommandHandler.setStreamNext(uint8_t port, uint8_t tag, bool keepOpen) {
+        if (call StreamEcho.nextMessage(port, tag, keepOpen) != SUCCESS)
+            dbg("Project4App", "node=%u port=%u STREAM_CMD_FAIL next\n", TOS_NODE_ID, port);
+    }
+
+    event void CommandHandler.setStreamClose(uint8_t port) {
+        if (call StreamEcho.closeClient(port) != SUCCESS)
+            dbg("Project4App", "node=%u port=%u STREAM_CMD_FAIL close\n", TOS_NODE_ID, port);
+    }
+
     event void IPRouting.transportReceived(pack* packet) {
         if(packet != NULL) {
             call Transport.receive(packet);
@@ -268,7 +301,12 @@ implementation {
     }
 
     event void Transport.connectDone(socket_t fd, error_t result) {
-        socket_store_t* socket = call Transport.getSocketState(fd);
+        socket_store_t* socket;
+        if (call StreamEcho.owns(fd)) {
+            call StreamEcho.connected(fd, result);
+            return;
+        }
+        socket = call Transport.getSocketState(fd);
 
         if(result != SUCCESS || socket == NULL) {
             dbg("Project3TGen", "Node %u connection failed fd=%u\n",
@@ -293,8 +331,13 @@ implementation {
 
     event void Transport.acceptDone(socket_t listenFd, socket_t connectedFd) 
     {
-        socket_store_t* socket = call Transport.getSocketState(connectedFd);
+        socket_store_t* socket;
         test_request_t* request;
+
+        if (call StreamEcho.owns(listenFd)) return;
+        connectedFd = call Transport.accept(listenFd);
+        if (!connectedFd) return;
+        socket = call Transport.getSocketState(connectedFd);
 
         if(socket == NULL) 
         {
@@ -329,8 +372,13 @@ implementation {
     }
 
     event void Transport.closeDone(socket_t fd, error_t result) {
-        socket_store_t* socket = call Transport.getSocketState(fd);
+        socket_store_t* socket;
         uint8_t i;
+        if (call StreamEcho.owns(fd)) {
+            call StreamEcho.closed(fd, result);
+            return;
+        }
+        socket = call Transport.getSocketState(fd);
 
         dbg("Project3TGen", "Node %u closed fd=%u result=%u\n",
             TOS_NODE_ID, fd, result);

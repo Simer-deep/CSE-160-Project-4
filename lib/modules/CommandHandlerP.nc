@@ -127,6 +127,32 @@ implementation {
                     buff[11], buff[12]);
                 break;
 
+            case CMD_STREAM_SERVER:
+                signal CommandHandler.setStreamServer(buff[0]);
+                break;
+
+            case CMD_STREAM_CLIENT:
+                signal CommandHandler.setStreamClient(buff[0], read16(&buff[1]),
+                    buff[3], buff[4], buff[5] != 0);
+                break;
+
+            case CMD_STREAM_START:
+                signal CommandHandler.setStreamStart(buff[0]);
+                break;
+
+            case CMD_STREAM_PAUSE:
+                signal CommandHandler.setStreamPause(buff[0], read16(&buff[1]),
+                    buff[3], buff[4] != 0);
+                break;
+
+            case CMD_STREAM_NEXT:
+                signal CommandHandler.setStreamNext(buff[0], buff[1], buff[2] != 0);
+                break;
+
+            case CMD_STREAM_CLOSE:
+                signal CommandHandler.setStreamClose(buff[0]);
+                break;
+
             default:
                 dbg(COMMAND_CHANNEL, "CMD_ERROR: \"%d\" does not match any known commands.\n", msg->id);
                 break;

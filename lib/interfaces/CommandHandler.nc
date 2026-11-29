@@ -19,4 +19,11 @@ interface CommandHandler{
        uint8_t windowMode, uint8_t count);
    event void setAppServer();
    event void setAppClient();
+   event void setStreamServer(uint8_t port);
+   event void setStreamClient(uint8_t port, uint16_t server, uint8_t serverPort,
+       uint8_t tag, bool keepOpen);
+   event void setStreamStart(uint8_t port);
+   event void setStreamPause(uint8_t port, uint16_t peer, uint8_t peerPort, bool paused);
+   event void setStreamNext(uint8_t port, uint8_t tag, bool keepOpen);
+   event void setStreamClose(uint8_t port);
 }

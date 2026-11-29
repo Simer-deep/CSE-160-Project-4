@@ -19,6 +19,12 @@ class TestSim:
     CMD_TEST_PAUSE = 10
     CMD_TEST_RESUME = 11
     CMD_TEST_DROP = 12
+    CMD_STREAM_SERVER = 13
+    CMD_STREAM_CLIENT = 14
+    CMD_STREAM_START = 15
+    CMD_STREAM_PAUSE = 16
+    CMD_STREAM_NEXT = 17
+    CMD_STREAM_CLOSE = 18
     TEST_CHANNEL = "Project3TGen"
 
     COMMAND_CHANNEL = "command"
@@ -206,6 +212,30 @@ class TestSim:
         values += [windowMode, count]
         self.sendTransportCommand(self.CMD_TEST_DROP,
                                   relayAddress, values)
+
+    def cmdStreamServer(self, node, port):
+        self.sendTransportCommand(self.CMD_STREAM_SERVER, node, [port])
+
+    def cmdStreamClient(self, node, localPort, serverNode, serverPort, tag, keepOpen=False):
+        values = [localPort] + self.bytes16(serverNode) + [serverPort, tag, int(keepOpen)]
+        self.sendTransportCommand(self.CMD_STREAM_CLIENT, node, values)
+
+    def cmdStreamStart(self, node, localPort):
+        self.sendTransportCommand(self.CMD_STREAM_START, node, [localPort])
+
+    def cmdStreamPause(self, node, serverPort, peerNode, peerPort):
+        values = [serverPort] + self.bytes16(peerNode) + [peerPort, 1]
+        self.sendTransportCommand(self.CMD_STREAM_PAUSE, node, values)
+
+    def cmdStreamResume(self, node, serverPort, peerNode, peerPort):
+        values = [serverPort] + self.bytes16(peerNode) + [peerPort, 0]
+        self.sendTransportCommand(self.CMD_STREAM_PAUSE, node, values)
+
+    def cmdStreamNext(self, node, localPort, tag, keepOpen=False):
+        self.sendTransportCommand(self.CMD_STREAM_NEXT, node, [localPort, tag, int(keepOpen)])
+
+    def cmdStreamClose(self, node, localPort):
+        self.sendTransportCommand(self.CMD_STREAM_CLOSE, node, [localPort])
 
     def testServer(self, nodeID):
         self.cmdTestServer(nodeID, 20)
