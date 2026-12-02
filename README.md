@@ -104,21 +104,153 @@ pause, continued progress on the unpaused flow, successful close and listener
 reuse. Application evidence is printed to the terminal; Project 4 does not create
 persistent log files.
 
-## Socket contract and validation status
+## Socket contract
 
-The shared interface keeps the existing unsigned byte counts and descriptor
-zero as invalid. The application expects `lastResult()` immediately after a
-zero return, `SOCKET_WOULD_BLOCK` for temporary waiting, `SOCKET_EOF` for drained
-peer closure, `getPeerInfo(fd, &local, &remote)` for endpoint metadata, and
-`listen(fd)` with default backlog two. `connectDone` reports establishment;
-`acceptDone` is a readiness notification and `accept` retrieves the ready
-connection. `closeDone` reports completion and the application calls `release`
-for a closed descriptor. No P4 application code uses the internal socket pointer.
+The public interface is declared in `lib/interfaces/Transport.nc`. Descriptors
+are local to each node, with values 1 through 3; zero is invalid. Each descriptor
+identifies one record in the existing static transport table. The table has
+three records, enough for one listener and two connected sockets on a server.
+Each record retains the Project 3 buffer limits of 128 bytes for TX and 128
+bytes for RX. The maximum listener backlog is two, counting both handshaking
+and ready-but-unaccepted children; accepted children still occupy table slots
+but no longer count toward the backlog.
 
-The final socket implementation, exact status encodings, capacities, API error
-checks and measured TOSSIM results must be confirmed with the transport owner
-before submission. Project 4 and regression results are pending the integrated
-build. The Project 3 results below describe the earlier baseline only.
+| Socket operation | Return type | Behavior |
+| --- | --- | --- |
+| `socket()` | `socket_t` | Allocate a descriptor, or return zero if full. |
+| `bind(fd, &addr)` | `error_t` | Bind an unbound socket to this node and a nonzero port; reject occupied ports. |
+| `listen(fd)` | `error_t` | Start listening with default backlog two. |
+| `listenWithBacklog(fd, backlog)` | `error_t` | Start listening with backlog one or two; reject other values. |
+| `accept(listenFd)` | `socket_t` | Return one ready child, or zero with would-block when none is ready. |
+| `connect(fd, &addr)` | `error_t` | Start connection setup; completion is asynchronous. |
+| `write(fd, buffer, length)` | `uint16_t` | Copy a bounded prefix into transport-owned send storage and return its length. |
+| `read(fd, buffer, capacity)` | `uint16_t` | Copy and consume available in-order bytes and return their count. |
+| `close(fd)` | `error_t` | Request graceful close or close a listener independently. |
+| `release(fd)` | `error_t` | Free a closed record; in TIME_WAIT, abandon unread bytes without freeing the record early. |
+| `lastResult()` | `uint8_t` | Return the most recent socket operation's status. |
+| `getPeerInfo(fd, &local, &remote)` | `error_t` | Copy endpoint metadata without exposing transport buffers. |
+
+Address arguments use `socket_addr_t*`, descriptors use `socket_t`, read/write
+buffers use `uint8_t*`, lengths use `uint16_t`, and the backlog uses `uint8_t`.
+The legacy `getSocketState()` pointer interface is retained for Project 3 and
+internal API testing only; the Project 4 echo application does not use it.
+
+### Acceptance and connection identity
+
+The socket layer uses table-scanning acceptance (Design B), not a separate
+ready queue. Each incoming child records `parentListener` and `acceptState`.
+The acceptance states are `ACCEPT_NONE`, `HANDSHAKING`, `READY_TO_ACCEPT` and
+`ACCEPTED`. After a completed server handshake, the child is marked ready;
+`accept()` scans in descriptor order for a ready child belonging to its
+listener and marks it accepted before returning it. Two handshakes can complete
+before either child is accepted. Valid incoming data can be buffered before
+acceptance. An empty ready set returns immediately without blocking.
+
+Connected packets are matched by the full local node/port and remote node/port
+tuple. Accepted children inherit the listener's local endpoint; an explicit
+unrelated bind to an occupied port fails. Existing tuple matching handles
+duplicate handshake traffic without creating duplicate children.
+
+### Status and asynchronous results
+
+Read and write keep unsigned byte counts. A positive count is progress, not
+proof of remote delivery. Query `lastResult()` immediately after the operation,
+before another socket call changes the node-local result.
+
+| Value | Result | Meaning |
+| --- | --- | --- |
+| 0 | `SOCKET_OK` | Successful operation, including a valid zero-length read/write. |
+| 1 | `SOCKET_WOULD_BLOCK` | No ready child, readable data or writable space right now. |
+| 2 | `SOCKET_EOF` | Peer FIN received and all buffered incoming bytes consumed. |
+| 3 | `SOCKET_INVALID_FD` | Invalid or unallocated descriptor. |
+| 4 | `SOCKET_INVALID_STATE` | Operation not allowed in the current socket state. |
+| 5 | `SOCKET_INVALID_ADDRESS` | Invalid address, port or argument. |
+| 6 | `SOCKET_ADDRESS_IN_USE` | Local endpoint already occupied. |
+| 7 | `SOCKET_NO_RESOURCES` | Socket table exhausted. |
+| 8 | `SOCKET_CONNECTION_FAILED` | Connection initiation or stream limit failure. |
+
+A successful `connect()` request does not mean the handshake has completed.
+`connectDone(fd, result)` reports establishment or setup failure.
+`acceptDone(listenFd, connectedFd)` is a readiness notification, not acceptance.
+`closeDone(fd, result)` reports close completion or failure; a listener may
+signal completion during `close()` itself. Asynchronous failures are reported
+through completion events rather than relying on a later `lastResult()` query.
+
+### Closing and cleanup
+
+Graceful close rejects new writes after closure is requested and drains accepted
+outgoing bytes before sending FIN. A peer FIN permits the application to drain
+incoming bytes and finish its response in CLOSE_WAIT before requesting its own
+close. A positive-length empty read on an open connection returns would-block;
+EOF requires a received FIN and an empty receive buffer.
+
+Closing a listener detaches accepted children without closing them, and frees
+its unaccepted children. Failed unaccepted connections are reclaimed by the
+transport; established application-owned failures are reported to the owner.
+The existing retry and TIME_WAIT mechanisms are reused. TIME_WAIT completion
+waits for unread bytes to be consumed (or explicitly abandoned with `release`).
+A closed descriptor remains allocated until released; after release it is
+invalid and its slot can be reused. The application releases its closed
+descriptors in the completion path. The Project 3 consumer explicitly requests
+close after finishing its receive stream.
+
+## Project 4 validation and results
+
+The integrated normal build succeeded, all five Project 4 application tests
+passed, and all nine Project 3 regression tests passed again after the API
+harness changes. The separate API-test build also passed. These results are
+from local TOSSIM runs in the course environment.
+
+| Test | Validation | Result |
+| --- | --- | --- |
+| `stream_a` | Two clients on one node, one listener, overlapping transfers and exact 256-byte echoes | Passed |
+| `stream_b` | One client node, two servers, independent remote endpoints and exact echoes | Passed |
+| `stream_c` | Two client nodes sharing source port 10, one listener, exact echoes | Passed |
+| `stream_pause` | Paused receiver reaches zero window; the other flow finishes and closes; resumed flow finishes | Passed |
+| `stream_isolation` | Close one flow, exchange a 32-byte follow-up on the other, reconnect using a freed slot | Passed |
+| `all` | Nine original Project 3 transport regression tests | 9/9 passed |
+| `tests/test_stream_api.py` | Basic socket checks, delayed acceptance, would-block and EOF | Passed |
+
+The pause test allows 60 simulated seconds for the paused receiver to reach
+zero window (previously 30), followed by a separate 120-second budget for the
+other connection to finish. The validation conditions were not removed:
+zero window, independent completion while paused and correct echo after
+resuming are still required.
+
+### Socket API test harness
+
+The optional `lib/modules/SocketApiTestP.nc` module is enabled with `API_TEST=1`.
+In this build, the normal Node transport completion callbacks are disabled so
+the harness controls acceptance and release. Build and run it separately:
+
+```sh
+make clean
+make micaz sim API_TEST=1 && python tests/test_stream_api.py
+```
+
+The harness passed all 12 basic checks, including invalid descriptor,
+three distinct allocations, table exhaustion, valid and occupied-port binds,
+listen, empty accept, listener close, release and descriptor reuse.
+The network phase waits for routing convergence, establishes two clients on
+node 1 to node 3 port 41, delays acceptance until both handshakes complete,
+checks two distinct accepted descriptors and a third would-block result,
+and verifies that a positive-length empty read on an open connection would block.
+
+For EOF validation, the client waits ten timer activations before sending the
+four bytes `ABC` followed by LF and requesting close. The server waits for FIN
+with all four bytes unread, consumes the data in two-byte reads, checks that a
+zero-length read returns `SOCKET_OK`, and verifies `SOCKET_EOF` on a subsequent
+positive-length read. The harness uses internal state inspection only to
+confirm the FIN and buffer occupancy; application transfers use the socket API.
+The script allows 180 simulated seconds and requires the expected API results
+without failure messages.
+
+Restore the normal build before running application or regression tests:
+
+```sh
+make clean
+make micaz sim && python run.py stream_all && python run.py all
+```
 
 ## Project 3: Reliable Transport (regression reference)
 
@@ -141,7 +273,7 @@ The old `python pingTest.py` command still runs the six Project 2 routing tests.
 
 ## Tests and results
 
-All nine required Project 3 tests passed.
+All nine required Project 3 tests passed in the final integrated Project 4 regression run.
 
 | Test | What it checks | Result |
 | --- | --- | --- |

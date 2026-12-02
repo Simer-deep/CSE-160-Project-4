@@ -445,8 +445,8 @@ implementation
             return 0;
         }
 
-        if (conn->state != ESTABLISHED &&
-            conn->state != CLOSE_WAIT ||
+        if ((conn->state != ESTABLISHED &&
+            conn->state != CLOSE_WAIT) ||
             conn->closeRequested ||
             conn->finSent ||
             conn->acceptState == READY_TO_ACCEPT)

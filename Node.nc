@@ -302,6 +302,11 @@ implementation {
 
     event void Transport.connectDone(socket_t fd, error_t result) {
         socket_store_t* socket;
+
+        #ifdef SOCKET_API_TEST
+            return;
+        #endif
+
         if (call StreamEcho.owns(fd)) {
             call StreamEcho.connected(fd, result);
             return;
@@ -333,6 +338,10 @@ implementation {
     {
         socket_store_t* socket;
         test_request_t* request;
+
+        #ifdef SOCKET_API_TEST
+            return;
+        #endif
 
         if (call StreamEcho.owns(listenFd)) return;
         connectedFd = call Transport.accept(listenFd);
@@ -374,6 +383,11 @@ implementation {
     event void Transport.closeDone(socket_t fd, error_t result) {
         socket_store_t* socket;
         uint8_t i;
+
+        #ifdef SOCKET_API_TEST
+            return;
+        #endif
+
         if (call StreamEcho.owns(fd)) {
             call StreamEcho.closed(fd, result);
             return;

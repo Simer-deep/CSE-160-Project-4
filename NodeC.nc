@@ -38,9 +38,11 @@ implementation
 
    #ifdef SOCKET_API_TEST
       components SocketApiTestP;
+      components new TimerMilliC() as SocketApiTestTimer;
 
       SocketApiTestP.Boot -> MainC.Boot;
       SocketApiTestP.Transport -> TransportControlP.Transport;
+      SocketApiTestP.TestTimer -> SocketApiTestTimer;
    #endif
 
    #ifdef EXTRA_CREDIT_CONGESTION
