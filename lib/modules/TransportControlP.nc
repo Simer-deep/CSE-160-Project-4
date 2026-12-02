@@ -18,6 +18,12 @@ implementation
 {
 
     socket_store_t sockets[MAX_NUM_OF_SOCKETS];
+    uint8_t lastSocketResult = SOCKET_OK;
+
+    command uint8_t Transport.lastResult()
+    {
+        return lastSocketResult;
+    }
 
     socket_t allocateSocket() {
         uint8_t i;
@@ -61,6 +67,42 @@ implementation
     ) 
     {
         return getSocket(fd);
+    }
+    
+    command error_t Transport.getPeerInfo(
+        socket_t fd,
+        socket_addr_t* local,
+        socket_addr_t* remote
+    ) {
+        socket_store_t* conn = getSocket(fd);
+
+        if (conn == NULL)
+        {
+            lastSocketResult = SOCKET_INVALID_FD;
+            return FAIL;
+        }
+
+        if (local == NULL || remote == NULL)
+        {
+            lastSocketResult = SOCKET_INVALID_ADDRESS;
+            return FAIL;
+        }
+
+        if (conn->remoteAddr == 0 ||
+            conn->remotePort == 0)
+        {
+            lastSocketResult = SOCKET_INVALID_STATE;
+            return FAIL;
+        }
+
+        local->addr = conn->localAddr;
+        local->port = conn->localPort;
+
+        remote->addr = conn->remoteAddr;
+        remote->port = conn->remotePort;
+
+        lastSocketResult = SOCKET_OK;
+        return SUCCESS;
     }
 
     socket_t findConnection(
@@ -108,63 +150,163 @@ implementation
         return 0;
     }
 
-    command socket_t Transport.socket() 
+    command socket_t Transport.socket()
     {
-        return allocateSocket();
+        socket_t fd = allocateSocket();
+
+        if (fd == 0)
+        {
+            lastSocketResult = SOCKET_NO_RESOURCES;
+            return 0;
+        }
+
+        lastSocketResult = SOCKET_OK;
+        return fd;
     }
 
     command error_t Transport.bind(
-        socket_t fd,
-        socket_addr_t* addr
+    socket_t fd,
+    socket_addr_t* addr
     ) {
         socket_store_t* conn = getSocket(fd);
+        uint8_t i;
 
-        if (conn == NULL || addr == NULL) 
+        if (conn == NULL)
         {
+            lastSocketResult = SOCKET_INVALID_FD;
             return FAIL;
         }
 
-        if (conn->state != CLOSED) 
+        if (conn->state != CLOSED)
         {
+            lastSocketResult = SOCKET_INVALID_STATE;
             return FAIL;
         }
 
-        if (addr->addr != TOS_NODE_ID) 
+        if (addr == NULL ||
+            addr->addr != TOS_NODE_ID ||
+            addr->port == 0)
         {
+            lastSocketResult = SOCKET_INVALID_ADDRESS;
             return FAIL;
+        }
+
+        for (i = 0; i < MAX_NUM_OF_SOCKETS; i++)
+        {
+            if (i + 1 != fd &&
+                sockets[i].inUse &&
+                sockets[i].localAddr == addr->addr &&
+                sockets[i].localPort == addr->port)
+            {
+                lastSocketResult = SOCKET_ADDRESS_IN_USE;
+                return FAIL;
+            }
         }
 
         conn->localAddr = addr->addr;
         conn->localPort = addr->port;
 
+        lastSocketResult = SOCKET_OK;
         return SUCCESS;
     }
 
-    command error_t Transport.listen(socket_t fd) 
+    error_t configureListener(socket_t fd, uint8_t backlog)
     {
         socket_store_t* conn = getSocket(fd);
 
-        if (conn == NULL || conn->state != CLOSED) 
+        if (conn == NULL)
         {
+            lastSocketResult = SOCKET_INVALID_FD;
             return FAIL;
         }
 
-        if (conn->localPort == 0) 
+        if (conn->state != CLOSED || conn->localPort == 0)
         {
+            lastSocketResult = SOCKET_INVALID_STATE;
             return FAIL;
         }
 
-        if (findListener(conn->localPort) != 0) 
+        if (backlog == 0 || backlog > SOCKET_MAX_BACKLOG)
         {
+            lastSocketResult = SOCKET_INVALID_ADDRESS;
             return FAIL;
         }
 
+        if (findListener(conn->localPort) != 0)
+        {
+            lastSocketResult = SOCKET_ADDRESS_IN_USE;
+            return FAIL;
+        }
+
+        conn->backlog = backlog;
         conn->state = LISTEN;
+
+        lastSocketResult = SOCKET_OK;
         return SUCCESS;
     }
 
-    command socket_t Transport.accept(socket_t fd) 
+    command error_t Transport.listen(socket_t fd)
     {
+        return configureListener(fd, SOCKET_MAX_BACKLOG);
+    }
+
+    command error_t Transport.listenWithBacklog(socket_t fd, uint8_t backlog) 
+    {
+        return configureListener(fd, backlog);
+    }
+
+    uint8_t countPendingConnections(socket_t listenFd)
+    {
+        uint8_t i;
+        uint8_t count = 0;
+
+        for (i = 0; i < MAX_NUM_OF_SOCKETS; i++)
+        {
+            if (sockets[i].inUse &&
+                sockets[i].parentListener == listenFd &&
+                (sockets[i].acceptState == HANDSHAKING ||
+                sockets[i].acceptState == READY_TO_ACCEPT))
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    command socket_t Transport.accept(socket_t fd)
+    {
+        socket_store_t* listener = getSocket(fd);
+        uint8_t i;
+
+        if (listener == NULL)
+        {
+            lastSocketResult = SOCKET_INVALID_FD;
+            return 0;
+        }
+
+        if (listener->state != LISTEN)
+        {
+            lastSocketResult = SOCKET_INVALID_STATE;
+            return 0;
+        }
+
+        for (i = 0; i < MAX_NUM_OF_SOCKETS; i++)
+        {
+            socket_store_t* conn = &sockets[i];
+
+            if (conn->inUse &&
+                conn->parentListener == fd &&
+                conn->acceptState == READY_TO_ACCEPT)
+            {
+                conn->acceptState = ACCEPTED;
+
+                lastSocketResult = SOCKET_OK;
+                return i + 1;
+            }
+        }
+
+        lastSocketResult = SOCKET_WOULD_BLOCK;
         return 0;
     }
 

@@ -145,6 +145,12 @@ interface Transport{
     */
    command error_t listen(socket_t fd);
 
+   command error_t listenWithBacklog(socket_t fd, uint8_t backlog);
+
+   command uint8_t lastResult();
+
+   command error_t getPeerInfo(socket_t fd, socket_addr_t *local, socket_addr_t *remote);
+
    event void connectDone(socket_t fd, error_t result);
 
    event void acceptDone(socket_t listenFd, socket_t connectedFd);
