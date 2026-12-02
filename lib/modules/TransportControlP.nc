@@ -16,7 +16,6 @@ module TransportControlP
 
 implementation 
 {
-
     socket_store_t sockets[MAX_NUM_OF_SOCKETS];
     uint8_t lastSocketResult = SOCKET_OK;
 
@@ -355,16 +354,24 @@ implementation
         socket_store_t* conn = getSocket(fd);
         uint16_t initialSeq;
 
-        if (conn == NULL || addr == NULL) {
+        if (conn == NULL)
+        {
+            lastSocketResult = SOCKET_INVALID_FD;
             return FAIL;
         }
 
-        if (conn->state != CLOSED || conn->localPort == 0) {
+        if (conn->state != CLOSED || conn->localPort == 0)
+        {
+            lastSocketResult = SOCKET_INVALID_STATE;
             return FAIL;
         }
 
-        if (addr->addr == 0 || addr->port == 0 ||
-            addr->addr == TOS_NODE_ID) {
+        if (addr == NULL ||
+            addr->addr == 0 ||
+            addr->port == 0 ||
+            addr->addr == TOS_NODE_ID)
+        {
+            lastSocketResult = SOCKET_INVALID_ADDRESS;
             return FAIL;
         }
 
@@ -394,6 +401,7 @@ implementation
             conn->remoteAddr = 0;
             conn->remotePort = 0;
 
+            lastSocketResult = SOCKET_CONNECTION_FAILED;
             return FAIL;
         }
 
@@ -416,54 +424,128 @@ implementation
             call ControlTimer.startPeriodic(250);
         }
 
+        lastSocketResult = SOCKET_OK;
+
         return SUCCESS;
     }
 
     command uint16_t Transport.write(
-        socket_t fd,
-        uint8_t* buff,
-        uint16_t bufflen
+    socket_t fd,
+    uint8_t* buff,
+    uint16_t bufflen
     ) {
         socket_store_t* conn = getSocket(fd);
-        
-        if (conn == NULL || buff == NULL ||
-            conn->state != ESTABLISHED ||
-            conn->closeRequested ||
-            bufflen == 0) {
+        uint16_t count;
+
+        if (conn == NULL)
+        {
+            lastSocketResult = SOCKET_INVALID_FD;
             return 0;
         }
 
-        return call TransportStream.write(
+        if (conn->state != ESTABLISHED &&
+            conn->state != CLOSE_WAIT ||
+            conn->closeRequested ||
+            conn->finSent ||
+            conn->acceptState == READY_TO_ACCEPT)
+        {
+            lastSocketResult = SOCKET_INVALID_STATE;
+            return 0;
+        }
+
+        if (bufflen == 0)
+        {
+            lastSocketResult = SOCKET_OK;
+            return 0;
+        }
+
+        if (buff == NULL)
+        {
+            lastSocketResult = SOCKET_INVALID_ADDRESS;
+            return 0;
+        }
+
+        if (conn->sendEnd >= 65534U)
+        {
+            lastSocketResult = SOCKET_CONNECTION_FAILED;
+            return 0;
+        }
+
+        count = call TransportStream.write(
             conn,
             buff,
             bufflen
         );
+
+        if (count == 0)
+        {
+            lastSocketResult = SOCKET_WOULD_BLOCK;
+        }
+        else
+        {
+            lastSocketResult = SOCKET_OK;
+        }
+
+        return count;
     }
     
     command uint16_t Transport.read(
-        socket_t fd,
-        uint8_t* buff,
-        uint16_t bufflen
+    socket_t fd,
+    uint8_t* buff,
+    uint16_t bufflen
     ) {
         socket_store_t* conn = getSocket(fd);
+        uint16_t count;
 
-        if (conn == NULL || buff == NULL ||
-            bufflen == 0) {
+        if (conn == NULL)
+        {
+            lastSocketResult = SOCKET_INVALID_FD;
             return 0;
         }
 
         if (conn->state == CLOSED ||
             conn->state == LISTEN ||
             conn->state == SYN_SENT ||
-            conn->state == SYN_RCVD) {
+            conn->state == SYN_RCVD ||
+            conn->acceptState == READY_TO_ACCEPT)
+        {
+            lastSocketResult = SOCKET_INVALID_STATE;
             return 0;
         }
 
-        return call TransportStream.read(
+        if (bufflen == 0)
+        {
+            lastSocketResult = SOCKET_OK;
+            return 0;
+        }
+
+        if (buff == NULL)
+        {
+            lastSocketResult = SOCKET_INVALID_ADDRESS;
+            return 0;
+        }
+
+        count = call TransportStream.read(
             conn,
             buff,
             bufflen
         );
+
+        if (count > 0)
+        {
+            lastSocketResult = SOCKET_OK;
+        }
+        else if (conn->finReceived &&
+                conn->receiveUsed == 0)
+        {
+            lastSocketResult = SOCKET_EOF;
+        }
+        else
+        {
+            lastSocketResult = SOCKET_WOULD_BLOCK;
+        }
+
+        return count;
     }
 
     command error_t Transport.receive(pack* package) {
@@ -557,6 +639,16 @@ implementation
                 return FAIL;
             }
 
+            if (countPendingConnections(listenFd) >=
+                getSocket(listenFd)->backlog)
+            {
+                dbg(TRANSPORT_CHANNEL,
+                    "Node %d: Listener backlog full fd=%d\n",
+                    TOS_NODE_ID, listenFd);
+
+                return FAIL;
+            }
+
             newFd = allocateSocket();
 
             if (newFd == 0) {
@@ -572,6 +664,8 @@ implementation
             newConn->localPort = destPort;
             newConn->remoteAddr = package->src;
             newConn->remotePort = srcPort;
+            newConn->parentListener = listenFd;
+            newConn->acceptState = HANDSHAKING;
 
             newConn->initialReceiveSequence = seq;
 
@@ -699,15 +793,18 @@ implementation
             conn->controlRetries = 0;
             conn->controlDeadline = 0;
             conn->state = ESTABLISHED;
+            conn->acceptState = READY_TO_ACCEPT;
 
             dbg(TRANSPORT_CHANNEL,
                 "Node %d: Server TCP ESTABLISHED fd=%d\n",
                 TOS_NODE_ID, fd);
 
             {
-                socket_t listenFd = findListener(conn->localPort);
+                socket_t listenFd = conn->parentListener;
+                socket_store_t* listener = getSocket(listenFd);
 
-                if (listenFd != 0) {
+                if (listener != NULL && listener->state == LISTEN)
+                {
                     signal Transport.acceptDone(listenFd, fd);
                 }
             }
@@ -765,7 +862,6 @@ implementation
 
             if(conn->state == ESTABLISHED) {
                 conn->state = CLOSE_WAIT;
-                conn->closeRequested = TRUE;
             } else if(conn->finAcked ||
                 conn->state == FIN_WAIT_2) {
                 conn->state = TIME_WAIT;
@@ -855,14 +951,59 @@ implementation
     command error_t Transport.close(socket_t fd)
     {
         socket_store_t* conn = getSocket(fd);
+        uint8_t i;
 
-        if (conn == NULL || (conn->state != ESTABLISHED && conn->state != CLOSE_WAIT)) 
+        if (conn == NULL)
         {
+            lastSocketResult = SOCKET_INVALID_FD;
             return FAIL;
         }
 
-        if (conn->closeRequested) 
+        if (conn->state == LISTEN)
         {
+            for (i = 0; i < MAX_NUM_OF_SOCKETS; i++)
+            {
+                if (sockets[i].inUse &&
+                    sockets[i].parentListener == fd)
+                {
+                    if (sockets[i].acceptState == ACCEPTED)
+                    {
+                        sockets[i].parentListener = 0;
+                    }
+                    else
+                    {
+                        memset(&sockets[i], 0, sizeof(socket_store_t));
+                    }
+                }
+            }
+
+            conn->state = CLOSED;
+
+            signal Transport.closeDone(fd, SUCCESS);
+
+            lastSocketResult = SOCKET_OK;
+            return SUCCESS;
+        }
+
+        if (conn->state == CLOSED ||
+            conn->state == SYN_SENT ||
+            conn->state == SYN_RCVD ||
+            conn->acceptState == READY_TO_ACCEPT)
+        {
+            lastSocketResult = SOCKET_INVALID_STATE;
+            return FAIL;
+        }
+
+        if (conn->closeRequested || conn->finSent)
+        {
+            lastSocketResult = SOCKET_OK;
+            return SUCCESS;
+        }
+
+        if (conn->state != ESTABLISHED &&
+            conn->state != CLOSE_WAIT)
+        {
+            lastSocketResult = SOCKET_INVALID_STATE;
             return FAIL;
         }
 
@@ -872,19 +1013,29 @@ implementation
             "Node %d: TCP close requested fd=%d\n",
             TOS_NODE_ID, fd);
 
+        lastSocketResult = SOCKET_OK;
         return SUCCESS;
     }
 
-    command error_t Transport.release(socket_t fd) 
+    command error_t Transport.release(socket_t fd)
     {
         socket_store_t* conn = getSocket(fd);
 
-        if (conn == NULL || conn->state != CLOSED) 
+        if (conn == NULL)
         {
+            lastSocketResult = SOCKET_INVALID_FD;
+            return FAIL;
+        }
+
+        if (conn->state != CLOSED)
+        {
+            lastSocketResult = SOCKET_INVALID_STATE;
             return FAIL;
         }
 
         memset(conn, 0, sizeof(socket_store_t));
+
+        lastSocketResult = SOCKET_OK;
         return SUCCESS;
     }
     
@@ -949,6 +1100,27 @@ implementation
 
     }
 
+    void failConnection(socket_t fd)
+    {
+        socket_store_t* conn = getSocket(fd);
+
+        if (conn == NULL)
+        {
+            return;
+        }
+
+        if (conn->acceptState == HANDSHAKING ||
+            conn->acceptState == READY_TO_ACCEPT)
+        {
+            memset(conn, 0, sizeof(socket_store_t));
+            return;
+        }
+
+        conn->state = CLOSED;
+
+        signal Transport.closeDone(fd, FAIL);
+    }
+
     event void ControlTimer.fired() 
     {
         uint8_t i;
@@ -975,22 +1147,24 @@ implementation
                     conn->controlDeadline != 0 &&
                     (int32_t)(now - conn->controlDeadline) >= 0) {
                     socket_t fd = i + 1;
-                    conn->state = CLOSED;
+
                     dbg(TRANSPORT_CHANNEL,
                         "Node %u waiting for FIN timed out fd=%u\n",
                         TOS_NODE_ID, fd);
-                    signal Transport.closeDone(fd, FAIL);
+
+                    failConnection(fd);
                     continue;
                 }
 
                 if (call TransportStream.onTick(conn, now)
                     != SUCCESS) {
                     socket_t fd = i + 1;
+
                     dbg(TRANSPORT_CHANNEL,
                         "Node %u transfer failed fd=%u\n",
                         TOS_NODE_ID, fd);
-                    conn->state = CLOSED;
-                    signal Transport.closeDone(fd, FAIL);
+
+                    failConnection(fd);
                     continue;
                 }
 
@@ -1036,16 +1210,25 @@ implementation
                 continue;
             }
 
-            if(conn->state == TIME_WAIT) {
+            if (conn->state == TIME_WAIT)
+            {
                 pending = TRUE;
-                if((int32_t)(now - conn->timeWaitDeadline) >= 0) {
+
+                if ((int32_t)(now - conn->timeWaitDeadline) >= 0 &&
+                    conn->receiveUsed == 0 &&
+                    conn->acceptState != READY_TO_ACCEPT)
+                {
                     socket_t fd = i + 1;
+
                     conn->state = CLOSED;
+
                     dbg(TRANSPORT_CHANNEL,
                         "Node %u finished TIME_WAIT fd=%u\n",
                         TOS_NODE_ID, fd);
+
                     signal Transport.closeDone(fd, SUCCESS);
                 }
+
                 continue;
             }
 
@@ -1059,11 +1242,12 @@ implementation
 
                 if(conn->controlRetries >= TRANSPORT_MAX_RETRIES) {
                     socket_t fd = i + 1;
-                    conn->state = CLOSED;
+
                     dbg(TRANSPORT_CHANNEL,
                         "Node %u FIN timeout fd=%u\n",
                         TOS_NODE_ID, fd);
-                    signal Transport.closeDone(fd, FAIL);
+
+                    failConnection(fd);
                     continue;
                 }
 

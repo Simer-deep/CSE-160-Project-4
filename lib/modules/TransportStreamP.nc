@@ -113,7 +113,9 @@ implementation {
         uint16_t i;
 
         if(!isConnected(socket) || buffer == NULL ||
-            socket->state != ESTABLISHED || socket->closeRequested ||
+            (socket->state != ESTABLISHED &&
+            socket->state != CLOSE_WAIT) ||
+            socket->closeRequested ||
             socket->finSent) {
             return 0;
         }

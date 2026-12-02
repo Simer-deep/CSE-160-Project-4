@@ -279,6 +279,13 @@ implementation {
         if(connection->consuming && socket->finReceived &&
             socket->receiveUsed == 0) {
             connection->stats.consumerDone = TRUE;
+
+            if (socket->state == CLOSE_WAIT &&
+                !socket->closeRequested)
+            {
+                call Transport.close(connection->socketId);
+            }
+            
             if(connection->stats.consumed != connection->expectedBytes ||
                 connection->stats.mismatches != 0) {
                 connection->stats.failed = TRUE;
