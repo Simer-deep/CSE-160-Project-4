@@ -5,6 +5,7 @@
 
 enum {
     MAX_NUM_OF_SOCKETS = 3,
+    SOCKET_MAX_BACKLOG = 2,
     ROOT_SOCKET_ADDR = 255,
     ROOT_SOCKET_PORT = 255,
     SOCKET_BUFFER_SIZE = 128,
@@ -29,6 +30,25 @@ enum socket_state {
     TIME_WAIT
 };
 
+enum socket_accept_state {
+    ACCEPT_NONE = 0,
+    HANDSHAKING,
+    READY_TO_ACCEPT,
+    ACCEPTED
+};
+
+enum socket_result {
+    SOCKET_OK = 0,
+    SOCKET_WOULD_BLOCK,
+    SOCKET_EOF,
+    SOCKET_INVALID_FD,
+    SOCKET_INVALID_STATE,
+    SOCKET_INVALID_ADDRESS,
+    SOCKET_ADDRESS_IN_USE,
+    SOCKET_NO_RESOURCES,
+    SOCKET_CONNECTION_FAILED
+};
+
 typedef nx_uint8_t nx_socket_port_t;
 typedef uint8_t socket_port_t;
 
@@ -43,6 +63,10 @@ typedef struct socket_store_t {
 
     bool inUse;
     enum socket_state state;
+
+    socket_t parentListener;
+    enum socket_accept_state acceptState;
+    uint8_t backlog;
 
     uint16_t localAddr;
     socket_port_t localPort;
