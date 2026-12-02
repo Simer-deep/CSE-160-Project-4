@@ -117,7 +117,9 @@ implementation
         {
             socket_store_t* conn = &sockets[i];
 
-            if (!conn->inUse || conn->state == LISTEN) 
+            if (!conn->inUse ||
+                conn->state == LISTEN ||
+                conn->state == CLOSED)
             {
                 continue;
             }
@@ -176,7 +178,7 @@ implementation
             return FAIL;
         }
 
-        if (conn->state != CLOSED)
+        if (conn->state != CLOSED || conn->localPort != 0)
         {
             lastSocketResult = SOCKET_INVALID_STATE;
             return FAIL;
@@ -854,11 +856,9 @@ implementation
                 "Node %u received FIN fd=%u seq=%u\n",
                 TOS_NODE_ID, fd, seq);
 
-            if(sendControlPacket(conn, TCP_FLAG_ACK,
-                conn->finSent ? (uint16_t)(conn->finSequence + 1) :
-                conn->sendNext, conn->receiveNext) != SUCCESS) {
-                return FAIL;
-            }
+            result = sendControlPacket(conn, TCP_FLAG_ACK,
+            conn->finSent ? (uint16_t)(conn->finSequence + 1) :
+            conn->sendNext, conn->receiveNext);
 
             if(conn->state == ESTABLISHED) {
                 conn->state = CLOSE_WAIT;
@@ -870,7 +870,7 @@ implementation
             } else {
                 conn->state = CLOSING;
             }
-            return SUCCESS;
+            return result;
         }
 
         if(flags == TCP_FLAG_ACK && conn->finSent &&
@@ -1027,10 +1027,18 @@ implementation
             return FAIL;
         }
 
-        if (conn->state != CLOSED)
+        if (conn->state != CLOSED && conn->state != TIME_WAIT)
         {
             lastSocketResult = SOCKET_INVALID_STATE;
             return FAIL;
+        }
+
+        if (conn->state == TIME_WAIT)
+        {
+            conn->receiveUsed = 0;
+
+            lastSocketResult = SOCKET_OK;
+            return SUCCESS;
         }
 
         memset(conn, 0, sizeof(socket_store_t));
@@ -1342,9 +1350,23 @@ implementation
             pending = TRUE;
         }
 
-        if (!pending) 
+        if (!pending)
         {
-            call ControlTimer.stop();
+            for (i = 0; i < MAX_NUM_OF_SOCKETS; i++)
+            {
+                if (sockets[i].inUse &&
+                    sockets[i].state != CLOSED &&
+                    sockets[i].state != LISTEN)
+                {
+                    pending = TRUE;
+                    break;
+                }
+            }
+
+            if (!pending)
+            {
+                call ControlTimer.stop();
+            }
         }
     }
 
