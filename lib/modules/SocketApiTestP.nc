@@ -89,7 +89,10 @@ implementation
         check(result == SUCCESS, "Close listener");
 
         result = call Transport.release(fd1);
-        check(result == SUCCESS, "Release listener");
+
+        check(result == FAIL &&
+            call Transport.lastResult() == SOCKET_INVALID_FD,
+            "Listener released after close");
 
         result = call Transport.release(fd2);
         check(result == SUCCESS, "Release second socket");

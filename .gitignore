@@ -1,0 +1,25 @@
+# Python generated files
+*.pyc
+*.pyo
+__pycache__/
+
+# TinyOS and TOSSIM generated files
+TOSSIM.py
+_TOSSIMmodule.so
+app.xml
+simbuild/
+build/
+
+# Simulation logs and debugging files
+logs/
+*.log
+pause_debug.txt
+
+# Temporary editor files
+*.swp
+*.swo
+*~
+
+# Operating system files
+.DS_Store
+Thumbs.db
