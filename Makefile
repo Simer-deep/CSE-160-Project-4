@@ -10,6 +10,10 @@ INCLUDE+=-I"extra credit/interfaces" -I"extra credit/modules"
 CFLAGS += -DEXTRA_CREDIT_CONGESTION
 endif
 
+ifeq ($(API_TEST),1)
+CFLAGS += -DSOCKET_API_TEST
+endif
+
 CFLAGS += -DTOSH_DATA_LENGTH=29
 CFLAGS+=$(INCLUDE)
 

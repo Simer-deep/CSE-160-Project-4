@@ -7,9 +7,11 @@
  *
  */
 
-configuration NodeC {
+configuration NodeC {  
 }
-implementation {
+
+implementation 
+{
    components MainC, Node, ActiveMessageC, CommandHandlerC;
    components NeighborDiscoveryC, FloodingC;
    components DVExchangeC;
@@ -34,10 +36,17 @@ implementation {
    components TransportControlP;
    components TransportStreamP;
 
-#ifdef EXTRA_CREDIT_CONGESTION
-   components CongestionControlP;
-   TransportStreamP.CongestionControl -> CongestionControlP.CongestionControl;
-#endif
+   #ifdef SOCKET_API_TEST
+      components SocketApiTestP;
+
+      SocketApiTestP.Boot -> MainC.Boot;
+      SocketApiTestP.Transport -> TransportControlP.Transport;
+   #endif
+
+   #ifdef EXTRA_CREDIT_CONGESTION
+      components CongestionControlP;
+      TransportStreamP.CongestionControl -> CongestionControlP.CongestionControl;
+   #endif
 
    components StreamEchoP;
    components new TimerMilliC() as EchoTimer;
